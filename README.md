@@ -10,13 +10,15 @@ release-binary signing chains where:
 - The private key never leaves AWS KMS.
 - No long-lived credential can sign: only the CI job whose OIDC `sub`
   claim matches a caller-supplied pattern. The key policy denies signing
-  to every other principal, the account root included. The one exception
-  is opt-in, for a human key ceremony: a role named in
-  `mint_principal_arns` may also sign, held to a `DIGEST` with
-  `RSASSA_PKCS1_V1_5_SHA_256`. That is the shape minting the key's
-  OpenPGP identity needs, and it is the release-signing path too, so the
-  role can sign anything the CI signer can. Leave it empty and no human
-  can sign.
+  to every other principal, the account root included. There are two
+  exceptions, both opt-in:
+  - For a human key ceremony, a role named in `mint_principal_arns` may
+    also sign, held to a `DIGEST` with `RSASSA_PKCS1_V1_5_SHA_256`. That
+    is the shape minting the key's OpenPGP identity needs, and it is the
+    release-signing path too, so the role can sign anything the CI signer
+    can. Leave it empty and no human can sign.
+  - For a rotation overlap, the CI signer role named in `overlap_signer`
+    may also sign anything, until the end time given with it.
 - The apply role that manages the infrastructure cannot sign directly.
   It is the one principal allowed to change the key policy, because
   OpenTofu manages that policy, so a compromise able to act as the apply
@@ -42,8 +44,9 @@ delegates `KeyAdministrator` to the operator role they minted.
   administrators, automation, signer — and grants each exactly what
   it needs, plus two Deny statements: only the signer role may sign,
   and only the automation role may change the key policy. Naming roles
-  in `mint_principal_arns` adds a fifth class, mint principals, and two
-  more Denies that hold them to the mint's signing shape. The signer
+  in `mint_principal_arns` adds mint principals, and two more Denies that
+  hold them to the mint's signing shape. Setting `overlap_signer` adds a
+  second CI signer, and one more Deny that ends it on a date. The signer
   role has no attached IAM policy; the key policy is the single source
   of permission grants.
 
@@ -201,7 +204,8 @@ for the full design record. The headline decisions:
 - **Deny statements**: `DenySignExceptSigner` and
   `DenyPutKeyPolicyExceptAutomation` deny those two actions to every
   principal but the named role, whatever any IAM policy in the account
-  allows. They match on `aws:PrincipalArn`, so they hold for the account
+  allows. The two opt-in exceptions below join the signer role in the
+  first, and only there. They match on `aws:PrincipalArn`, so they hold for the account
   root too.
 - **Mint exemption** (`mint_principal_arns`, empty by default): the roles
   named there are excepted from `DenySignExceptSigner` and allowed `Sign`,
@@ -213,13 +217,51 @@ for the full design record. The headline decisions:
   person, used for minutes at a time. The narrowing lives in Denies
   because the root's `kms:*` delegates to IAM, so an Allow's conditions
   could be bypassed by the role's own IAM policy.
+- **Overlap signer** (`overlap_signer`, null by default): the role named
+  there is excepted from `DenySignExceptSigner` and allowed the signer's
+  three actions until `expires_at`. `DenyOverlapSignAfterExpiry` then denies
+  it `Sign`, whatever any IAM policy allows. See "Rotation overlap".
 - **No attached IAM policy on the signer role**. The key policy is the
   single source of grants. Avoids key-policy / role-policy drift.
+
+## Rotation overlap
+
+Rotating a key means signing with both for a while. The project's CI keeps
+its one role, the old key's signer, and the new key's instance grants it:
+
+```hcl
+module "signing_v2" {
+  # ...
+  overlap_signer = {
+    role_arn   = module.signing_v1.signer_role_arn
+    expires_at = "2027-01-31T00:00:00Z"
+  }
+}
+```
+
+Close the overlap in this order, with the first step done before
+`expires_at`:
+
+1. Set the project's signer role to the new key's own (`signer_role_arn`),
+   and cut a release.
+2. Remove the `overlap_signer` block and apply.
+3. Retire the old key's instance. Don't destroy its role first: KMS requires
+   the principals in a key policy to exist, so a policy still naming it may
+   be refused the next time it's written.
+
+A project still signing with the old role at `expires_at` fails its next
+release. Moving the time later and applying extends the overlap; removing the
+block ends it early. While an expired block is still set, every plan warns.
+There is one overlap signer per key. It can't be the key's own signer, the
+automation role, a mint principal or a key administrator.
+
+A role in another account needs its own IAM policy as well, which this module
+doesn't attach.
 
 ## Break-glass
 
 The account root keeps `kms:*`, so the key can never be orphaned, but the
-two Deny statements bind the root as well. Recovery goes through the
+Deny statements bind the root as well. Recovery goes through the
 automation role:
 
 - **Changing the key policy** is done by the automation role, through a
@@ -284,6 +326,7 @@ and later treat `required_version` as a statement, not a gate
 | <a name="input_oidc_audience"></a> [oidc\_audience](#input\_oidc\_audience) | OIDC `aud` claim value the token must carry. The downstream CI job (GitLab `id_tokens:` block, GitHub Actions `audience:` parameter, etc.) declares this audience so the runner gets a token the role accepts. Defaults to `sts.amazonaws.com`, the AWS-side canonical value for `AssumeRoleWithWebIdentity` — also the convention this module's `docs/development/engineering-standards.md` §2 already mandates, and the default `client_id_list` of the sibling `terraform-aws-bootstrap` module's `automation-iam`. IAM OIDC providers reject any JWT whose `aud` isn't on their `client_id_list`, so the two must agree; override only when pairing with a non-standard IAM OIDC provider. | `string` | `"sts.amazonaws.com"` | no |
 | <a name="input_oidc_issuer_host"></a> [oidc\_issuer\_host](#input\_oidc\_issuer\_host) | Hostname of the OIDC issuer, used as the prefix on the `aud` / `sub` condition keys (e.g. `gitlab.com:aud`). Defaults to `gitlab.com`. For GitHub Actions set `token.actions.githubusercontent.com`; for self-managed GitLab, your instance host. | `string` | `"gitlab.com"` | no |
 | <a name="input_oidc_provider_arn"></a> [oidc\_provider\_arn](#input\_oidc\_provider\_arn) | ARN of the IAM OIDC identity provider whose tokens this role trusts. Typically the GitLab OIDC IDP provisioned by `terraform-aws-bootstrap` (output `oidc_provider_arn`). Pass via a `data.aws_iam_openid_connect_provider` lookup so the caller does not hardcode the ARN. | `string` | n/a | yes |
+| <a name="input_overlap_signer"></a> [overlap\_signer](#input\_overlap\_signer) | A second CI signer role that may sign with this key until `expires_at`, for a rotation overlap (infra spec 0035). `role_arn` is the signer role of another instance of this module, and `expires_at` an RFC 3339 time ending in `Z`. The role is granted Sign, GetPublicKey and DescribeKey, can sign anything this key's own signer can, and is denied Sign from `expires_at`. Remove it before that role is destroyed. A role in another account also needs its own IAM policy, which this module doesn't attach. | <pre>object({<br/>    role_arn   = string<br/>    expires_at = string<br/>  })</pre> | `null` | no |
 | <a name="input_tags"></a> [tags](#input\_tags) | Tags to apply to every taggable resource. Merged with `Component = "signing-kms"` per the module-repo convention. Cross-cutting tags (Project, ManagedBy, Repository) come from the consuming stack's provider `default_tags`. | `map(string)` | `{}` | no |
 
 ## Outputs

@@ -204,3 +204,215 @@ run "account_root_mint_principal_rejected" {
 
   expect_failures = [var.mint_principal_arns]
 }
+
+run "no_overlap_signer_by_default" {
+  command = apply
+
+  assert {
+    condition = length([
+      for s in jsondecode(data.aws_iam_policy_document.key_policy.json).Statement : s
+      if strcontains(s.Sid, "Overlap")
+    ]) == 0
+    error_message = "the overlap statements must be absent when overlap_signer is null"
+  }
+}
+
+run "overlap_signer_may_sign_until_it_expires" {
+  command = apply
+
+  variables {
+    overlap_signer = {
+      role_arn   = "arn:aws:iam::111111111111:role/test-signing-v1-signer"
+      expires_at = "2099-01-31T00:00:00Z"
+    }
+  }
+
+  assert {
+    condition = one([
+      for s in jsondecode(data.aws_iam_policy_document.key_policy.json).Statement : s
+      if s.Sid == "OverlapSign"
+      && s.Effect == "Allow"
+      && toset(s.Action) == toset(["kms:Sign", "kms:GetPublicKey", "kms:DescribeKey"])
+      && s.Principal.AWS == "arn:aws:iam::111111111111:role/test-signing-v1-signer"
+      && jsonencode(s.Condition) == jsonencode({ DateLessThan = { "aws:CurrentTime" = "2099-01-31T00:00:00Z" } })
+    ]) != null
+    error_message = "the overlap signer must be allowed the signer's three actions before the end time, and nothing else"
+  }
+
+  # Both conditions in one statement: without the role it would deny every
+  # signer after the date.
+  assert {
+    condition = one([
+      for s in jsondecode(data.aws_iam_policy_document.key_policy.json).Statement : s
+      if s.Sid == "DenyOverlapSignAfterExpiry"
+      && s.Effect == "Deny"
+      && s.Action == "kms:Sign"
+      && s.Principal.AWS == "*"
+      && jsonencode(s.Condition) == jsonencode({
+        ArnEquals             = { "aws:PrincipalArn" = "arn:aws:iam::111111111111:role/test-signing-v1-signer" }
+        DateGreaterThanEquals = { "aws:CurrentTime" = "2099-01-31T00:00:00Z" }
+      })
+    ]) != null
+    error_message = "the overlap signer, and only it, must be denied kms:Sign from the end time"
+  }
+
+  assert {
+    condition = one([
+      for s in jsondecode(data.aws_iam_policy_document.key_policy.json).Statement : s
+      if s.Sid == "DenySignExceptSigner"
+      && toset(s.Condition.ArnNotEquals["aws:PrincipalArn"]) == toset([
+        "arn:aws:iam::111111111111:role/test-signing-signer",
+        "arn:aws:iam::111111111111:role/test-signing-v1-signer",
+      ])
+    ]) != null
+    error_message = "the Sign Deny must except the signer role and the overlap signer, and no one else"
+  }
+}
+
+run "overlap_signer_beside_a_mint_principal" {
+  command = apply
+
+  variables {
+    mint_principal_arns = ["arn:aws:iam::111111111111:role/pbs-test-key-ceremony"]
+    overlap_signer = {
+      role_arn   = "arn:aws:iam::111111111111:role/test-signing-v1-signer"
+      expires_at = "2099-01-31T00:00:00Z"
+    }
+  }
+
+  assert {
+    condition = one([
+      for s in jsondecode(data.aws_iam_policy_document.key_policy.json).Statement : s
+      if s.Sid == "DenySignExceptSigner"
+      && toset(s.Condition.ArnNotEquals["aws:PrincipalArn"]) == toset([
+        "arn:aws:iam::111111111111:role/test-signing-signer",
+        "arn:aws:iam::111111111111:role/pbs-test-key-ceremony",
+        "arn:aws:iam::111111111111:role/test-signing-v1-signer",
+      ])
+    ]) != null
+    error_message = "the Sign Deny must except the signer role, the mint principal and the overlap signer, and no one else"
+  }
+
+  assert {
+    condition = alltrue([
+      for s in jsondecode(data.aws_iam_policy_document.key_policy.json).Statement :
+      s.Condition.ArnEquals["aws:PrincipalArn"] == "arn:aws:iam::111111111111:role/pbs-test-key-ceremony"
+      if startswith(s.Sid, "DenyMintSign")
+    ])
+    error_message = "the mint Denies must name only the mint principals"
+  }
+}
+
+run "expired_overlap_signer_warns" {
+  command = plan
+
+  variables {
+    overlap_signer = {
+      role_arn   = "arn:aws:iam::111111111111:role/test-signing-v1-signer"
+      expires_at = "2020-01-31T00:00:00Z"
+    }
+  }
+
+  expect_failures = [check.overlap_signer_not_expired]
+}
+
+run "wildcard_overlap_signer_rejected" {
+  command = plan
+
+  variables {
+    overlap_signer = { role_arn = "arn:aws:iam::111111111111:role/*", expires_at = "2099-01-31T00:00:00Z" }
+  }
+
+  expect_failures = [var.overlap_signer]
+}
+
+run "account_root_overlap_signer_rejected" {
+  command = plan
+
+  variables {
+    overlap_signer = { role_arn = "arn:aws:iam::111111111111:root", expires_at = "2099-01-31T00:00:00Z" }
+  }
+
+  expect_failures = [var.overlap_signer]
+}
+
+run "user_overlap_signer_rejected" {
+  command = plan
+
+  variables {
+    overlap_signer = { role_arn = "arn:aws:iam::111111111111:user/someone", expires_at = "2099-01-31T00:00:00Z" }
+  }
+
+  expect_failures = [var.overlap_signer]
+}
+
+run "null_overlap_signer_role_rejected" {
+  command = plan
+
+  variables {
+    overlap_signer = { role_arn = null, expires_at = "2099-01-31T00:00:00Z" }
+  }
+
+  expect_failures = [var.overlap_signer]
+}
+
+run "null_overlap_expiry_rejected" {
+  command = plan
+
+  variables {
+    overlap_signer = { role_arn = "arn:aws:iam::111111111111:role/test-signing-v1-signer", expires_at = null }
+  }
+
+  expect_failures = [var.overlap_signer]
+}
+
+run "impossible_overlap_expiry_rejected" {
+  command = plan
+
+  variables {
+    overlap_signer = { role_arn = "arn:aws:iam::111111111111:role/test-signing-v1-signer", expires_at = "2027-13-45T99:00:00Z" }
+  }
+
+  expect_failures = [var.overlap_signer]
+}
+
+run "offset_overlap_expiry_rejected" {
+  command = plan
+
+  variables {
+    overlap_signer = { role_arn = "arn:aws:iam::111111111111:role/test-signing-v1-signer", expires_at = "2099-01-31T00:00:00+01:00" }
+  }
+
+  expect_failures = [var.overlap_signer]
+}
+
+run "automation_role_overlap_signer_rejected" {
+  command = plan
+
+  variables {
+    overlap_signer = { role_arn = "arn:aws:iam::111111111111:role/infra-apply", expires_at = "2099-01-31T00:00:00Z" }
+  }
+
+  expect_failures = [aws_kms_key.this]
+}
+
+run "mint_principal_overlap_signer_rejected" {
+  command = plan
+
+  variables {
+    mint_principal_arns = ["arn:aws:iam::111111111111:role/pbs-test-key-ceremony"]
+    overlap_signer      = { role_arn = "arn:aws:iam::111111111111:role/pbs-test-key-ceremony", expires_at = "2099-01-31T00:00:00Z" }
+  }
+
+  expect_failures = [aws_kms_key.this]
+}
+
+run "key_administrator_overlap_signer_rejected" {
+  command = plan
+
+  variables {
+    overlap_signer = { role_arn = "arn:aws:iam::111111111111:role/operator", expires_at = "2099-01-31T00:00:00Z" }
+  }
+
+  expect_failures = [aws_kms_key.this]
+}

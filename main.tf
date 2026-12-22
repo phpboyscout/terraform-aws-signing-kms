@@ -11,12 +11,12 @@
 #      per consuming project, so only release-tag pipelines can mint signatures.
 #
 # The KMS key policy is the single source of permission grants for the key.
-# Four distinct principal classes appear in the policy, and a fifth when
-# mint_principal_arns is set:
+# Four distinct principal classes appear in the policy, and up to two more
+# when mint_principal_arns and overlap_signer are set:
 #
 #   - account root             — `kms:*`, which also lets IAM policies in
 #                                the account grant use of the key; bounded
-#                                by the two Deny statements below
+#                                by the Deny statements below
 #   - key_administrator_arns   — an explicit list of lifecycle actions;
 #                                not Sign, not PutKeyPolicy
 #   - automation_role_arn      — manage the key via Terraform (read +
@@ -25,11 +25,14 @@
 #                                nothing else
 #   - mint_principal_arns      — the same three, held by two more Denies
 #                                to a DIGEST with RSASSA_PKCS1_V1_5_SHA_256
+#   - overlap_signer           — the same three until its end time, when
+#                                one more Deny takes Sign away
 #
 # Two Deny statements bound everything above, whatever any IAM policy says:
-# only the signer role and the mint principals may Sign, and only the
-# automation role may PutKeyPolicy. Recovery is therefore through the automation role; see
-# "Break-glass" in the README.
+# only the signer role, the mint principals and the overlap signer may Sign,
+# and only the automation role may PutKeyPolicy. The other Denies narrow the
+# two optional classes. Recovery is therefore through the automation role;
+# see "Break-glass" in the README.
 #
 # Deliberate omissions: the role has no attached IAM policy. The key
 # policy is sufficient and avoids the audit risk of role-policy /
@@ -47,6 +50,19 @@ locals {
 
   alias_name      = "alias/${var.name}"
   signer_role_arn = aws_iam_role.signer.arn
+
+  overlap_signer_arns = var.overlap_signer == null ? [] : [var.overlap_signer.role_arn]
+
+  # The own role's ARN is built rather than read: the resource's is unknown
+  # on a first plan, which would put the refusal off to the apply.
+  overlap_signer_refused_arns = concat(
+    [
+      "arn:${data.aws_partition.current.partition}:iam::${data.aws_caller_identity.current.account_id}:role/${var.name}-signer",
+      var.automation_role_arn,
+    ],
+    var.mint_principal_arns,
+    var.key_administrator_arns,
+  )
 
   # Enumerated rather than wildcarded so the list states exactly what an
   # administrator can do. Sign, GetPublicKey and PutKeyPolicy are absent.
@@ -128,6 +144,21 @@ resource "aws_kms_key" "this" {
   policy = data.aws_iam_policy_document.key_policy.json
 
   tags = local.module_tags
+
+  lifecycle {
+    precondition {
+      condition     = length(setintersection(local.overlap_signer_arns, local.overlap_signer_refused_arns)) == 0
+      error_message = "overlap_signer.role_arn must not be this key's own signer role, the automation role, a mint principal or a key administrator."
+    }
+  }
+}
+
+# A warning, not a refusal: an expired leftover must not stop an unrelated apply.
+check "overlap_signer_not_expired" {
+  assert {
+    condition     = var.overlap_signer == null ? true : timecmp(plantimestamp(), var.overlap_signer.expires_at) < 0
+    error_message = "overlap_signer has expired and can no longer sign. Remove it before the role it names is destroyed."
+  }
 }
 
 resource "aws_kms_alias" "this" {
@@ -306,6 +337,63 @@ data "aws_iam_policy_document" "key_policy" {
     }
   }
 
+  dynamic "statement" {
+    for_each = var.overlap_signer == null ? [] : [var.overlap_signer]
+
+    content {
+      sid    = "OverlapSign"
+      effect = "Allow"
+
+      actions = [
+        "kms:Sign",
+        "kms:GetPublicKey",
+        "kms:DescribeKey",
+      ]
+
+      principals {
+        type        = "AWS"
+        identifiers = [statement.value.role_arn]
+      }
+
+      resources = ["*"]
+
+      condition {
+        test     = "DateLessThan"
+        variable = "aws:CurrentTime"
+        values   = [statement.value.expires_at]
+      }
+    }
+  }
+
+  # What ends the grant, for the same reason the mint is narrowed by Denies.
+  dynamic "statement" {
+    for_each = var.overlap_signer == null ? [] : [var.overlap_signer]
+
+    content {
+      sid       = "DenyOverlapSignAfterExpiry"
+      effect    = "Deny"
+      actions   = ["kms:Sign"]
+      resources = ["*"]
+
+      principals {
+        type        = "AWS"
+        identifiers = ["*"]
+      }
+
+      condition {
+        test     = "ArnEquals"
+        variable = "aws:PrincipalArn"
+        values   = [statement.value.role_arn]
+      }
+
+      condition {
+        test     = "DateGreaterThanEquals"
+        variable = "aws:CurrentTime"
+        values   = [statement.value.expires_at]
+      }
+    }
+  }
+
   # The Denies match on aws:PrincipalArn rather than naming a principal, so
   # a role deleted and recreated under the same name and path is excepted
   # again. A Principal element would bind the deleted role's unique ID.
@@ -323,7 +411,7 @@ data "aws_iam_policy_document" "key_policy" {
     condition {
       test     = "ArnNotEquals"
       variable = "aws:PrincipalArn"
-      values   = concat([local.signer_role_arn], var.mint_principal_arns)
+      values   = concat([local.signer_role_arn], var.mint_principal_arns, local.overlap_signer_arns)
     }
   }
 

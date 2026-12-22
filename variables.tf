@@ -163,6 +163,25 @@ variable "mint_principal_arns" {
   }
 }
 
+variable "overlap_signer" {
+  description = "A second CI signer role that may sign with this key until `expires_at`, for a rotation overlap (infra spec 0035). `role_arn` is the signer role of another instance of this module, and `expires_at` an RFC 3339 time ending in `Z`. The role is granted Sign, GetPublicKey and DescribeKey, can sign anything this key's own signer can, and is denied Sign from `expires_at`. Remove it before that role is destroyed. A role in another account also needs its own IAM policy, which this module doesn't attach."
+  type = object({
+    role_arn   = string
+    expires_at = string
+  })
+  default = null
+
+  validation {
+    condition     = var.overlap_signer == null ? true : can(regex("^arn:aws[^:]*:iam::[0-9]{12}:role/[^*?]+$", var.overlap_signer.role_arn))
+    error_message = "overlap_signer.role_arn must be one exact IAM role ARN, with no wildcards."
+  }
+
+  validation {
+    condition     = var.overlap_signer == null ? true : can(regex("Z$", var.overlap_signer.expires_at)) && can(timecmp(var.overlap_signer.expires_at, var.overlap_signer.expires_at))
+    error_message = "overlap_signer.expires_at must be an RFC 3339 time ending in Z, such as 2027-01-31T00:00:00Z."
+  }
+}
+
 variable "tags" {
   description = "Tags to apply to every taggable resource. Merged with `Component = \"signing-kms\"` per the module-repo convention. Cross-cutting tags (Project, ManagedBy, Repository) come from the consuming stack's provider `default_tags`."
   type        = map(string)
