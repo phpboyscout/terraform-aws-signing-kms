@@ -1,5 +1,17 @@
 # Changelog
 
+## [v0.4.0](https://gitlab.com/phpboyscout/iac/terraform-aws-signing-kms/-/releases/v0.4.0)
+
+[Compare to previous version](https://gitlab.com/phpboyscout/iac/terraform-aws-signing-kms/-/compare/v0.3.0...v0.4.0)
+
+### Notes
+
+- New input overlap_signer, null by default, lets one other signer role sign with the key until a set time, for a rotation overlap. Nothing changes for a caller that leaves it unset.
+
+### Features
+
+- let a second signer role sign during a rotation overlap ([97ccab9](https://gitlab.com/phpboyscout/iac/terraform-aws-signing-kms/-/commit/97ccab9897f7782861e90a6e8a461ade5ede3ddf))
+
 ## [v0.3.0](https://gitlab.com/phpboyscout/iac/terraform-aws-signing-kms/-/releases/v0.3.0)
 
 [Compare to previous version](https://gitlab.com/phpboyscout/iac/terraform-aws-signing-kms/-/compare/v0.2.3...v0.3.0)
