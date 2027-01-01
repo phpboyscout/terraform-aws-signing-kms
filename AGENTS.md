@@ -95,8 +95,9 @@ change.
 
 - **Key policy structure**: `main.tf` — four principal classes
   (account root, administrators, automation, signer), each granted
-  exactly what it needs, and two Deny statements reserving Sign for the
-  signer role and PutKeyPolicy for the automation role. Mint principals
+  exactly what it needs, and three Deny statements reserving Sign for the
+  signer role, PutKeyPolicy for the automation role, and disabling or
+  deleting the key for the administrators and the automation role. Mint principals
   and the overlap signer are opt-in additions, each narrowed by its own
   Denies. Applies must run
   as the automation role; see "Break-glass" in the README. The signer role has no attached IAM policy on

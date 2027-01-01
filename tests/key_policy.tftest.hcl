@@ -84,6 +84,7 @@ run "key_policy" {
       for s in jsondecode(data.aws_iam_policy_document.key_policy.json).Statement : s
       if s.Sid == "DenyKeyDestructionExceptAdministrators"
       && s.Effect == "Deny"
+      && s.Principal == { AWS = "*" }
       && toset(s.Action) == toset(["kms:DisableKey", "kms:ScheduleKeyDeletion"])
       && toset(s.Condition.ArnNotEquals["aws:PrincipalArn"]) == toset(["arn:aws:iam::111111111111:role/infra-apply", "arn:aws:iam::111111111111:role/operator"])
     ]) != null

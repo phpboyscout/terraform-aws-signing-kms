@@ -28,9 +28,10 @@
 #   - overlap_signer           — the same three until its end time, when
 #                                one more Deny takes Sign away
 #
-# Two Deny statements bound everything above, whatever any IAM policy says:
+# Three Deny statements bound everything above, whatever any IAM policy says:
 # only the signer role, the mint principals and the overlap signer may Sign,
-# and only the automation role may PutKeyPolicy. The other Denies narrow the
+# only the automation role may PutKeyPolicy, and only it and the
+# administrators may disable or delete the key. The other Denies narrow the
 # two optional classes. Recovery is therefore through the automation role;
 # see "Break-glass" in the README.
 #
@@ -174,7 +175,7 @@ data "aws_iam_policy_document" "key_policy" {
   # checkov:skip=CKV_AWS_109:Same as CKV_AWS_356 — `*` is bounded by the attached key; this statement does not grant permissions-management on any other principal or resource.
   # The account root keeps `kms:*`, AWS's default, so the key cannot be
   # orphaned. That statement also delegates to IAM policies in the account,
-  # which is why the DenySign and DenyPutKeyPolicy statements exist.
+  # which is why the Deny statements exist.
   statement {
     sid     = "EnableAccountRoot"
     effect  = "Allow"

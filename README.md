@@ -42,8 +42,9 @@ delegates `KeyAdministrator` to the operator role they minted.
   `project_path:phpboyscout/go-tool-base:ref_type:tag:ref:v*`).
 - A key policy that names four principal classes — account root,
   administrators, automation, signer — and grants each exactly what
-  it needs, plus two Deny statements: only the signer role may sign,
-  and only the automation role may change the key policy. Naming roles
+  it needs, plus three Deny statements: only the signer role may sign,
+  only the automation role may change the key policy, and only it and
+  the administrators may disable or delete the key. Naming roles
   in `mint_principal_arns` adds mint principals, and two more Denies that
   hold them to the mint's signing shape. Setting `overlap_signer` adds a
   second CI signer, and one more Deny that ends it on a date. The signer
@@ -271,6 +272,8 @@ automation role:
 
 - **Changing the key policy** is done by the automation role, through a
   reviewed plan and apply. Nobody else can, including the account root.
+- **Disabling or deleting the key** is done by `key_administrator_arns` or the
+  automation role. The account root can't, unless you list it there.
 - **Applying this module** must therefore run as the automation role. KMS
   refuses a policy that would stop its caller changing it again, so an
   apply under any other role fails rather than locking anyone out.
