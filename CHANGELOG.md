@@ -1,5 +1,17 @@
 # Changelog
 
+## [v0.5.0](https://gitlab.com/phpboyscout/iac/terraform-aws-signing-kms/-/releases/v0.5.0)
+
+[Compare to previous version](https://gitlab.com/phpboyscout/iac/terraform-aws-signing-kms/-/compare/v0.4.0...v0.5.0)
+
+### Notes
+
+- Only key_administrator_arns and automation_role_arn may now disable the key or schedule its deletion, whatever IAM allows. Check both lists before you upgrade. The key policy updates in place.
+
+### Features
+
+- limit who may disable or delete the key ([a75a06d](https://gitlab.com/phpboyscout/iac/terraform-aws-signing-kms/-/commit/a75a06dfed1c26e953ca1764b805e0ad23db7715))
+
 ## [v0.4.0](https://gitlab.com/phpboyscout/iac/terraform-aws-signing-kms/-/releases/v0.4.0)
 
 [Compare to previous version](https://gitlab.com/phpboyscout/iac/terraform-aws-signing-kms/-/compare/v0.3.0...v0.4.0)
