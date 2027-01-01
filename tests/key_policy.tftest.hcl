@@ -78,6 +78,17 @@ run "key_policy" {
     ])
     error_message = "KeyAdministrators must be an explicit list without Sign, GetPublicKey, PutKeyPolicy, CreateGrant or wildcards"
   }
+
+  assert {
+    condition = one([
+      for s in jsondecode(data.aws_iam_policy_document.key_policy.json).Statement : s
+      if s.Sid == "DenyKeyDestructionExceptAdministrators"
+      && s.Effect == "Deny"
+      && toset(s.Action) == toset(["kms:DisableKey", "kms:ScheduleKeyDeletion"])
+      && toset(s.Condition.ArnNotEquals["aws:PrincipalArn"]) == toset(["arn:aws:iam::111111111111:role/infra-apply", "arn:aws:iam::111111111111:role/operator"])
+    ]) != null
+    error_message = "only the automation role and the key administrators may disable or delete the key"
+  }
 }
 
 run "no_mint_principal_by_default" {

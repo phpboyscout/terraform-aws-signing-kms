@@ -123,7 +123,7 @@ variable "ci_subject_filters" {
 }
 
 variable "key_administrator_arns" {
-  description = "Principal ARNs that may administer the key — schedule deletion, rotate policy, etc. Typically the operator role from `terraform-aws-security-baseline` plus the AWS account root. Used for break-glass; not used in normal operation. The signer role is intentionally NOT an administrator."
+  description = "Principal ARNs that may administer the key. Only these and `automation_role_arn` may disable it or schedule its deletion. Typically the operator role from `terraform-aws-security-baseline` plus the AWS account root. Used for break-glass; not used in normal operation. The signer role is intentionally NOT an administrator."
   type        = list(string)
 
   validation {

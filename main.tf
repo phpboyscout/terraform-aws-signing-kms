@@ -432,4 +432,22 @@ data "aws_iam_policy_document" "key_policy" {
       values   = [var.automation_role_arn]
     }
   }
+
+  statement {
+    sid       = "DenyKeyDestructionExceptAdministrators"
+    effect    = "Deny"
+    actions   = ["kms:DisableKey", "kms:ScheduleKeyDeletion"]
+    resources = ["*"]
+
+    principals {
+      type        = "AWS"
+      identifiers = ["*"]
+    }
+
+    condition {
+      test     = "ArnNotEquals"
+      variable = "aws:PrincipalArn"
+      values   = concat([var.automation_role_arn], var.key_administrator_arns)
+    }
+  }
 }
